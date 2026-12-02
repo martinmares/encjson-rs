@@ -629,7 +629,9 @@ pub fn generate_v3_key_bundle() -> Result<LocalKeyFileV3, CryptoError> {
         version: 3,
         key_id,
         algorithm: "ml-kem-768+x25519".to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|err| CryptoError::Invalid(err.to_string()))?,
         x25519: LocalX25519Keypair {
             public_hex: public_bundle.components[0].public.clone(),
             private_hex: hex::encode(x25519_private_bytes),

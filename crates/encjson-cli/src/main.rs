@@ -1,6 +1,5 @@
 mod examples;
 mod tui_edit;
-mod tui_register;
 
 use base64::Engine as _;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -21,18 +20,18 @@ use encjson_core::crypto::{
 };
 use encjson_core::error::Error;
 use encjson_core::json_utils::{
-    TransformMode, dotenv_exports, env_exports, transform_json, transform_json_v3,
+    TransformMode, dotenv_exports, env_exports, runtime_env_publication, transform_json,
+    transform_json_v3,
 };
 use encjson_core::key_sources::{
-    CliKeyInput, ConjurConfig, KeySourceKind, KeySourceOptions, RemoteMtlsConfig, VaultConfig,
-    derive_public_hex_from_private, load_from_cli, load_from_source, require_policy_context,
+    ConjurConfig, KeySourceKind, KeySourceOptions, RemoteMtlsConfig, VaultConfig,
+    derive_public_hex_from_private, load_from_source, require_policy_context,
 };
 use encjson_core::key_store::{
-    StoredKeyMaterial, default_key_dir, list_public_keys, load_private_key,
-    load_stored_key_material, load_v3_key_bundle, save_private_key, save_v3_key_bundle,
+    StoredKeyMaterial, list_public_keys, load_private_key, load_stored_key_material,
+    load_v3_key_bundle, save_private_key, save_v3_key_bundle,
 };
-use encjson_core::oidc_session;
-use encjson_core::recipient::{LocalKeyFileV3, PrivateBundle, PublicBundle, RecipientMetadata};
+use encjson_core::recipient::{LocalKeyFileV3, RecipientMetadata};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -214,6 +213,8 @@ enum OutputFormat {
     Shell,
     /// .env format - lines like `VAR="value"`
     DotEnv,
+    /// SRC publication JSON containing the complete environment as string values
+    RuntimeEnv,
 }
 
 #[derive(Clone, Debug, ValueEnum)]
@@ -385,6 +386,7 @@ enum Commands {
     ///   -o json     (default)  -> decrypted JSON
     ///   -o shell               -> shell export lines
     ///   -o dot-env             -> .env file format
+    ///   -o runtime-env         -> SRC publication body
     Decrypt {
         #[command(flatten)]
         resolve: ResolveArgs,
@@ -413,7 +415,7 @@ enum Commands {
         )]
         keydir: Option<PathBuf>,
 
-        /// Output format (json / shell / dot-env)
+        /// Output format (json / shell / dot-env / runtime-env)
         #[arg(short = 'o', long = "output", value_enum, default_value_t = OutputFormat::Json)]
         output: OutputFormat,
 
@@ -694,76 +696,6 @@ enum Commands {
         keydir: Option<PathBuf>,
     },
 
-    /// Register local keys to keys server (pending approval)
-    Register {
-        /// Optional key reference to register explicitly (legacy public_hex or v3 key_id)
-        #[arg(value_name = "KEY_REF")]
-        public_hex: Option<String>,
-
-        /// Keys server URL (overrides ENCJSON_KEYS_URL)
-        #[arg(long, env = "ENCJSON_KEYS_URL")]
-        keys_url: Option<String>,
-
-        /// Access token (overrides ENCJSON_ACCESS_TOKEN)
-        #[arg(long, env = "ENCJSON_ACCESS_TOKEN")]
-        token: Option<String>,
-
-        /// Tenant name (required for explicit key reference)
-        #[arg(long)]
-        tenant: Option<String>,
-
-        /// Note (required for explicit key reference)
-        #[arg(long)]
-        note: Option<String>,
-
-        /// Tags (optional, can be repeated)
-        #[arg(long, action = clap::ArgAction::Append)]
-        tag: Vec<String>,
-
-        /// Optional key directory (overrides ENCJSON_KEYDIR, default is OS-specific via dirs)
-        #[arg(short = 'k', long, env = "ENCJSON_KEYDIR")]
-        keydir: Option<PathBuf>,
-
-        /// Private key loaded from file (preferred over raw --private-key)
-        #[arg(long)]
-        private_key_file: Option<PathBuf>,
-
-        /// Private key loaded from file descriptor (reads /dev/fd/<N> on Unix)
-        #[arg(long)]
-        private_key_fd: Option<i32>,
-
-        /// Read private key from stdin
-        #[arg(long)]
-        private_key_stdin: bool,
-
-        /// Allow insecure raw private key input via --private-key
-        #[arg(long, default_value_t = false)]
-        allow_insecure_cli_private_key: bool,
-    },
-
-    /// Sync private keys from the keys server into the local key directory
-    Sync {
-        /// Input file (reads _public_key or _recipient_key)
-        #[arg(short, long, conflicts_with = "key")]
-        file: Option<PathBuf>,
-
-        /// Key reference to sync explicitly (legacy public_hex or v3 key_id)
-        #[arg(long, conflicts_with = "file")]
-        key: Option<String>,
-
-        /// Keys server URL (overrides ENCJSON_KEYS_URL)
-        #[arg(long, env = "ENCJSON_KEYS_URL")]
-        keys_url: Option<String>,
-
-        /// Access token (overrides ENCJSON_ACCESS_TOKEN)
-        #[arg(long, env = "ENCJSON_ACCESS_TOKEN")]
-        token: Option<String>,
-
-        /// Optional key directory (overrides ENCJSON_KEYDIR, default is OS-specific via dirs)
-        #[arg(short = 'k', long, env = "ENCJSON_KEYDIR")]
-        keydir: Option<PathBuf>,
-    },
-
     /// Sync key files from one local directory to another (copy only missing filenames)
     #[command(name = "sync-dir")]
     SyncDir {
@@ -779,31 +711,6 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
-
-    Login {
-        #[arg(long, default_value_t = false)]
-        insecure: bool,
-
-        #[arg(long, required = true)]
-        url: String,
-        #[arg(long, default_value = "cli-tools")]
-        client: String,
-        #[arg(long, default_value = "8181")]
-        port: u16,
-        #[arg(long, default_value = "default")]
-        server: String,
-    },
-    Logout {
-        #[arg(long)]
-        server: Option<String>,
-        #[arg(long)]
-        all: bool,
-    },
-    Sessions {
-        #[command(subcommand)]
-        command: SessionsCommand,
-    },
-    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -930,16 +837,6 @@ enum AssetsCommand {
             help_heading = "Key Resolution"
         )]
         keydir: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum SessionsCommand {
-    #[command(alias = "ls")]
-    List,
-    Use {
-        #[arg(value_name = "SERVER")]
-        server: String,
     },
 }
 
@@ -1260,218 +1157,12 @@ fn run(command: Commands, debug: bool) -> Result<()> {
                 &ctx,
             )
         }
-        Commands::Register {
-            public_hex,
-            keys_url,
-            token,
-            tenant,
-            note,
-            tag,
-            keydir,
-            private_key_file,
-            private_key_fd,
-            private_key_stdin,
-            allow_insecure_cli_private_key,
-        } => {
-            let source_cfg = KeySourceRuntimeConfig::default();
-            let ctx = ResolveCtx {
-                keydir,
-                private_key: None,
-                source_cfg: &source_cfg,
-                legacy_mode: true,
-            };
-            cmd_register(
-                RegisterCommand {
-                    public_hex,
-                    keys_url,
-                    token,
-                    tenant,
-                    note,
-                    tags: tag,
-                    private_key_file,
-                    private_key_fd,
-                    private_key_stdin,
-                    allow_insecure_cli_private_key,
-                },
-                &ctx,
-            )
-        }
-        Commands::Sync {
-            file,
-            key,
-            keys_url,
-            token,
-            keydir,
-        } => cmd_sync(file, key, keys_url, token, keydir),
         Commands::SyncDir {
             src_dir,
             dst_dir,
             dry_run,
         } => cmd_sync_dir(src_dir, dst_dir, dry_run),
-        Commands::Login {
-            insecure,
-            url,
-            client,
-            port,
-            server,
-        } => run_async(oidc_session::handle_login(
-            "encjson", &url, &client, port, &server, insecure,
-        )),
-        Commands::Logout { server, all } => {
-            if all {
-                oidc_session::delete_session("encjson", None)
-                    .map_err(|e| Error::Http(e.to_string()))?;
-                println!("All sessions removed.");
-            } else {
-                let target = server.as_deref();
-                oidc_session::delete_session("encjson", target)
-                    .map_err(|e| Error::Http(e.to_string()))?;
-                println!("Session removed.");
-            }
-            Ok(())
-        }
-        Commands::Sessions { command } => handle_sessions(&command),
-        Commands::Status => handle_status(),
     }
-}
-
-fn run_async<F>(future: F) -> Result<()>
-where
-    F: std::future::Future<Output = anyhow::Result<()>>,
-{
-    let runtime = tokio::runtime::Runtime::new().map_err(|e| Error::Http(e.to_string()))?;
-    runtime
-        .block_on(future)
-        .map_err(|e| Error::Http(e.to_string()))
-}
-
-fn handle_sessions(command: &SessionsCommand) -> Result<()> {
-    match command {
-        SessionsCommand::List => {
-            let config =
-                oidc_session::load_sessions("encjson").map_err(|e| Error::Http(e.to_string()))?;
-            if config.servers.is_empty() {
-                println!("No sessions found. Run 'encjson login' first.");
-                return Ok(());
-            }
-            println!("Active: {}", config.active);
-            for (name, session) in &config.servers {
-                let status = if name == &config.active { "*" } else { " " };
-                println!(
-                    "{status} {name} -> {} (expires {})",
-                    session.base_url,
-                    session.expires_at.format("%Y-%m-%d %H:%M:%S")
-                );
-            }
-        }
-        SessionsCommand::Use { server } => {
-            let mut config =
-                oidc_session::load_sessions("encjson").map_err(|e| Error::Http(e.to_string()))?;
-            if !config.servers.contains_key(server) {
-                return Err(Error::Http(format!("Session '{}' not found", server)));
-            }
-            config.active = server.to_string();
-            oidc_session::save_sessions("encjson", &config)
-                .map_err(|e| Error::Http(e.to_string()))?;
-            println!("Active session set to '{}'", server);
-        }
-    }
-    Ok(())
-}
-
-fn handle_status() -> Result<()> {
-    let config = oidc_session::load_sessions("encjson").map_err(|e| Error::Http(e.to_string()))?;
-    let Some(session) = config.servers.get(&config.active) else {
-        println!("Not logged in. Run 'encjson login --url <SERVER_URL>' first.");
-        return Ok(());
-    };
-    let valid = oidc_session::is_session_valid(session);
-    let expires_in = (session.expires_at - chrono::Utc::now()).num_seconds();
-    println!(
-        "Status: {}",
-        if valid {
-            "✓ Logged in"
-        } else {
-            "✗ Token expired"
-        }
-    );
-    println!("Active server: {}", config.active);
-    println!("Server URL: {}", session.base_url);
-    println!(
-        "Token expires in: {} seconds ({} minutes)",
-        expires_in,
-        expires_in / 60
-    );
-    println!(
-        "Session created: {}",
-        session.created_at.format("%Y-%m-%d %H:%M:%S")
-    );
-    if let Some(email) = &session.user_email {
-        println!("User: {}", email);
-    }
-    if !session.user_groups.is_empty() {
-        println!("Groups: {}", session.user_groups.join(", "));
-    }
-    if !valid {
-        println!("\nToken expired. Run 'encjson login' to re-authenticate.");
-    }
-    Ok(())
-}
-
-#[derive(serde::Deserialize)]
-struct KeysKey {
-    public_hex: String,
-    key_id: Option<String>,
-    bundle_version: Option<i32>,
-}
-
-#[derive(serde::Deserialize)]
-struct KeysRequest {
-    public_hex: String,
-    key_id: Option<String>,
-}
-
-#[derive(serde::Serialize)]
-struct RegisterPayloadLegacy {
-    public_hex: String,
-    private_hex: String,
-    tenant: String,
-    note: String,
-    tags: Vec<String>,
-}
-
-#[derive(serde::Serialize)]
-struct RegisterPayloadV3 {
-    key_id: String,
-    version: u32,
-    algorithm: String,
-    public_bundle: PublicBundle,
-    private_bundle: PrivateBundle,
-    tenant: String,
-    note: String,
-    tags: Vec<String>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum RegisterPayload {
-    Legacy(RegisterPayloadLegacy),
-    V3(RegisterPayloadV3),
-}
-
-#[derive(serde::Deserialize)]
-struct KeysPrivateKey {
-    public_hex: String,
-    private_hex: String,
-}
-
-#[derive(serde::Deserialize)]
-struct KeysBundle {
-    key_id: String,
-    version: u32,
-    algorithm: String,
-    public_bundle: PublicBundle,
-    private_bundle: PrivateBundle,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -1605,19 +1296,6 @@ struct FileInput {
     input: Option<PathBuf>,
 }
 
-struct RegisterCommand {
-    public_hex: Option<String>,
-    keys_url: Option<String>,
-    token: Option<String>,
-    tenant: Option<String>,
-    note: Option<String>,
-    tags: Vec<String>,
-    private_key_file: Option<PathBuf>,
-    private_key_fd: Option<i32>,
-    private_key_stdin: bool,
-    allow_insecure_cli_private_key: bool,
-}
-
 struct RenderK8sSecretOptions {
     name: Option<String>,
     namespace: Option<String>,
@@ -1718,143 +1396,6 @@ fn resolve_private_key_for_public(
     })
 }
 
-fn cmd_register(cmd: RegisterCommand, ctx: &ResolveCtx<'_>) -> Result<()> {
-    let RegisterCommand {
-        public_hex,
-        keys_url,
-        token,
-        tenant,
-        note,
-        tags,
-        private_key_file,
-        private_key_fd,
-        private_key_stdin,
-        allow_insecure_cli_private_key,
-    } = cmd;
-    let keys_url = keys_url.ok_or(Error::MissingKeysUrl)?;
-    let token = token
-        .or_else(load_token_from_session)
-        .ok_or(Error::MissingAccessToken)?;
-
-    if let Some(public_hex) = public_hex {
-        let tenant = tenant.ok_or(Error::RegisterMissingFields)?;
-        let note = note.ok_or(Error::RegisterMissingFields)?;
-        let payload = if ctx.private_key.is_some()
-            || private_key_file.is_some()
-            || private_key_fd.is_some()
-            || private_key_stdin
-        {
-            let loaded = load_from_cli(&CliKeyInput {
-                public_key: Some(public_hex.clone()),
-                private_key: ctx.private_key.map(ToString::to_string),
-                private_key_file: private_key_file.as_ref().map(|p| p.display().to_string()),
-                private_key_fd,
-                private_key_stdin,
-                allow_insecure_cli_private_key,
-            })
-            .map_err(|e| Error::Http(e.to_string()))?;
-            RegisterPayload::Legacy(RegisterPayloadLegacy {
-                public_hex,
-                private_hex: loaded.private_hex,
-                tenant,
-                note,
-                tags,
-            })
-        } else {
-            build_register_payload_from_local_key(&public_hex, tenant, note, tags, ctx)?
-        };
-        send_register_request(&keys_url, &token, payload)?;
-        println!("Register request submitted.");
-        return Ok(());
-    }
-
-    let local_keys = list_public_keys(ctx.keydir.as_deref())?;
-    if local_keys.is_empty() {
-        println!("No local keys found.");
-        return Ok(());
-    }
-
-    let remote_keys = fetch_remote_keys(&keys_url, &token)?;
-    let pending = fetch_pending_requests(&keys_url, &token)?;
-    let existing: std::collections::HashSet<String> = remote_keys
-        .into_iter()
-        .map(|k| k.key_id.unwrap_or(k.public_hex))
-        .chain(
-            pending
-                .into_iter()
-                .map(|r| r.key_id.unwrap_or(r.public_hex)),
-        )
-        .collect();
-
-    let mut new_keys: Vec<String> = local_keys
-        .into_iter()
-        .filter(|k| !existing.contains(k))
-        .collect();
-    new_keys.sort();
-
-    if new_keys.is_empty() {
-        println!("No new keys to register.");
-        return Ok(());
-    }
-
-    let tenants = fetch_remote_tenants(&keys_url, &token)?;
-    tui_register::run_register_tui(new_keys, tenants, keys_url, token, ctx.keydir.clone())
-        .map_err(|e| Error::Http(e.to_string()))?;
-
-    Ok(())
-}
-
-fn build_register_payload_from_local_key(
-    key_ref: &str,
-    tenant: String,
-    note: String,
-    tags: Vec<String>,
-    ctx: &ResolveCtx<'_>,
-) -> Result<RegisterPayload> {
-    match load_stored_key_material(key_ref, ctx.keydir.as_deref())? {
-        StoredKeyMaterial::LegacyPrivateHex(private_hex) => {
-            Ok(RegisterPayload::Legacy(RegisterPayloadLegacy {
-                public_hex: key_ref.to_string(),
-                private_hex,
-                tenant,
-                note,
-                tags,
-            }))
-        }
-        StoredKeyMaterial::V3Bundle(bundle) => {
-            warn_legacy_mlkem_private_key(&bundle);
-            Ok(RegisterPayload::V3(RegisterPayloadV3 {
-                key_id: bundle.key_id.clone(),
-                version: bundle.version,
-                algorithm: bundle.algorithm.clone(),
-                public_bundle: bundle.to_recipient_key().to_public_bundle(),
-                private_bundle: PrivateBundle {
-                    version: bundle.version,
-                    key_id: bundle.key_id.clone(),
-                    algorithm: bundle.algorithm.clone(),
-                    components: vec![
-                        encjson_core::recipient::KeyComponentPrivate {
-                            role: "kex".to_string(),
-                            algorithm: "x25519".to_string(),
-                            encoding: "hex".to_string(),
-                            private: bundle.x25519.private_hex.clone(),
-                        },
-                        encjson_core::recipient::KeyComponentPrivate {
-                            role: "kex".to_string(),
-                            algorithm: "ml-kem-768".to_string(),
-                            encoding: "base64".to_string(),
-                            private: bundle.mlkem768.private_b64.clone(),
-                        },
-                    ],
-                },
-                tenant,
-                note,
-                tags,
-            }))
-        }
-    }
-}
-
 fn cmd_list(keydir: Option<PathBuf>) -> Result<()> {
     let keys = list_public_keys(keydir.as_deref())?;
     if keys.is_empty() {
@@ -1892,263 +1433,6 @@ fn cmd_info(input: FileInput, ctx: &ResolveCtx<'_>) -> Result<()> {
             println!("mlkem768_public_b64: {}", recipient.mlkem768_public_b64);
         }
     }
-    Ok(())
-}
-
-fn load_token_from_session() -> Option<String> {
-    let config = oidc_session::load_sessions("encjson").ok()?;
-    let session = config.servers.get(&config.active)?;
-    Some(session.access_token.clone())
-}
-
-fn fetch_remote_keys(keys_url: &str, token: &str) -> Result<Vec<KeysKey>> {
-    let url = format!("{}/api/v1/keys", keys_url.trim_end_matches('/'));
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| Error::Http(e.to_string()))?;
-    let status = response.status();
-    let body = response.text().map_err(|e| Error::Http(e.to_string()))?;
-    if !status.is_success() {
-        return Err(Error::Http(body.trim().to_string()));
-    }
-    serde_json::from_str(&body).map_err(Error::Json)
-}
-
-#[derive(serde::Deserialize)]
-struct KeysTenant {
-    name: String,
-}
-
-fn fetch_remote_tenants(keys_url: &str, token: &str) -> Result<Vec<String>> {
-    let url = format!("{}/api/v1/tenants", keys_url.trim_end_matches('/'));
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| Error::Http(e.to_string()))?;
-    let status = response.status();
-    let body = response.text().map_err(|e| Error::Http(e.to_string()))?;
-    if !status.is_success() {
-        return Err(Error::Http(body.trim().to_string()));
-    }
-    let items: Vec<KeysTenant> =
-        serde_json::from_str(&body).map_err(|e| Error::Http(e.to_string()))?;
-    Ok(items.into_iter().map(|t| t.name).collect())
-}
-
-fn fetch_pending_requests(keys_url: &str, token: &str) -> Result<Vec<KeysRequest>> {
-    let url = format!(
-        "{}/api/v1/requests?status=pending",
-        keys_url.trim_end_matches('/')
-    );
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| Error::Http(e.to_string()))?;
-    let status = response.status();
-    let body = response.text().map_err(|e| Error::Http(e.to_string()))?;
-    if !status.is_success() {
-        return Err(Error::Http(body.trim().to_string()));
-    }
-    serde_json::from_str(&body).map_err(Error::Json)
-}
-
-fn send_register_request(keys_url: &str, token: &str, payload: RegisterPayload) -> Result<()> {
-    let url = format!("{}/api/v1/requests", keys_url.trim_end_matches('/'));
-    let response = reqwest::blocking::Client::new()
-        .post(url)
-        .bearer_auth(token)
-        .json(&payload)
-        .send()
-        .map_err(|e| Error::Http(e.to_string()))?;
-    let status = response.status();
-    let body = response.text().map_err(|e| Error::Http(e.to_string()))?;
-    if !status.is_success() {
-        return Err(Error::Http(body.trim().to_string()));
-    }
-    Ok(())
-}
-
-fn fetch_private_key(keys_url: &str, token: &str, public_hex: &str) -> Result<KeysPrivateKey> {
-    let url = format!(
-        "{}/api/v1/keys/{}/private",
-        keys_url.trim_end_matches('/'),
-        public_hex
-    );
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| Error::Http(e.to_string()))?;
-    let status = response.status();
-    let body = response.text().map_err(|e| Error::Http(e.to_string()))?;
-    if !status.is_success() {
-        return Err(Error::Http(body.trim().to_string()));
-    }
-    serde_json::from_str(&body).map_err(Error::Json)
-}
-
-fn fetch_key_bundle(keys_url: &str, token: &str, key_id: &str) -> Result<KeysBundle> {
-    let url = format!(
-        "{}/api/v1/keys/{}/bundle",
-        keys_url.trim_end_matches('/'),
-        key_id
-    );
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| Error::Http(e.to_string()))?;
-    let status = response.status();
-    let body = response.text().map_err(|e| Error::Http(e.to_string()))?;
-    if !status.is_success() {
-        return Err(Error::Http(body.trim().to_string()));
-    }
-    serde_json::from_str(&body).map_err(Error::Json)
-}
-
-fn cmd_sync(
-    file: Option<PathBuf>,
-    key: Option<String>,
-    keys_url: Option<String>,
-    token: Option<String>,
-    keydir: Option<PathBuf>,
-) -> Result<()> {
-    let keys_url = keys_url.ok_or(Error::MissingKeysUrl)?;
-    let token = token
-        .or_else(load_token_from_session)
-        .ok_or(Error::MissingAccessToken)?;
-
-    let mut remote_keys = fetch_remote_keys(&keys_url, &token)?;
-    if let Some(ref key_ref) = key {
-        remote_keys.retain(|item| {
-            item.public_hex == *key_ref || item.key_id.as_deref() == Some(key_ref.as_str())
-        });
-    } else if let Some(path) = file.as_ref() {
-        let json = read_json(Some(path))?;
-        match RecipientMetadata::parse(&json)? {
-            RecipientMetadata::LegacyPublicKey(public_hex) => {
-                remote_keys.retain(|item| item.public_hex == public_hex);
-            }
-            RecipientMetadata::RecipientKeyV3(recipient) => {
-                remote_keys
-                    .retain(|item| item.key_id.as_deref() == Some(recipient.key_id.as_str()));
-            }
-        }
-    }
-
-    if remote_keys.is_empty() {
-        println!("No keys to sync.");
-        return Ok(());
-    }
-
-    let mut downloaded = 0;
-    let mut skipped = 0;
-    let dir = keydir.clone().unwrap_or_else(default_key_dir);
-    std::fs::create_dir_all(&dir)?;
-    remote_keys.sort_by(|a, b| {
-        a.key_id
-            .as_deref()
-            .unwrap_or(a.public_hex.as_str())
-            .cmp(b.key_id.as_deref().unwrap_or(b.public_hex.as_str()))
-    });
-    remote_keys.dedup_by(|a, b| {
-        a.key_id.as_deref().unwrap_or(a.public_hex.as_str())
-            == b.key_id.as_deref().unwrap_or(b.public_hex.as_str())
-    });
-
-    for item in remote_keys {
-        if item.bundle_version == Some(3) {
-            let Some(key_id) = item.key_id.as_deref() else {
-                return Err(Error::Http(
-                    "keys server returned v3 key without key_id".to_string(),
-                ));
-            };
-            let path = dir.join(key_id);
-            if path.exists() {
-                skipped += 1;
-                continue;
-            }
-            let bundle = fetch_key_bundle(&keys_url, &token, key_id)?;
-            save_v3_key_bundle(
-                &encjson_core::recipient::LocalKeyFileV3 {
-                    version: bundle.version,
-                    key_id: bundle.key_id,
-                    algorithm: bundle.algorithm,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    x25519: encjson_core::recipient::LocalX25519Keypair {
-                        public_hex: bundle
-                            .public_bundle
-                            .components
-                            .iter()
-                            .find(|c| c.algorithm == "x25519")
-                            .map(|c| c.public.clone())
-                            .ok_or_else(|| {
-                                Error::Http("v3 bundle missing x25519 public component".to_string())
-                            })?,
-                        private_hex: bundle
-                            .private_bundle
-                            .components
-                            .iter()
-                            .find(|c| c.algorithm == "x25519")
-                            .map(|c| c.private.clone())
-                            .ok_or_else(|| {
-                                Error::Http(
-                                    "v3 bundle missing x25519 private component".to_string(),
-                                )
-                            })?,
-                    },
-                    mlkem768: encjson_core::recipient::LocalMlKem768Keypair {
-                        public_b64: bundle
-                            .public_bundle
-                            .components
-                            .iter()
-                            .find(|c| c.algorithm == "ml-kem-768")
-                            .map(|c| c.public.clone())
-                            .ok_or_else(|| {
-                                Error::Http(
-                                    "v3 bundle missing ml-kem-768 public component".to_string(),
-                                )
-                            })?,
-                        private_b64: bundle
-                            .private_bundle
-                            .components
-                            .iter()
-                            .find(|c| c.algorithm == "ml-kem-768")
-                            .map(|c| c.private.clone())
-                            .ok_or_else(|| {
-                                Error::Http(
-                                    "v3 bundle missing ml-kem-768 private component".to_string(),
-                                )
-                            })?,
-                    },
-                },
-                Some(&dir),
-            )?;
-            downloaded += 1;
-        } else {
-            let public_hex = item.public_hex;
-            let private_key = fetch_private_key(&keys_url, &token, &public_hex)?;
-            if private_key.public_hex != public_hex {
-                return Err(Error::Http(format!(
-                    "keys server returned mismatched key {}",
-                    private_key.public_hex
-                )));
-            }
-            let path = dir.join(&public_hex);
-            if path.exists() {
-                skipped += 1;
-                continue;
-            }
-            save_private_key(&public_hex, &private_key.private_hex, Some(&dir))?;
-            downloaded += 1;
-        }
-    }
-
-    println!("Sync OK. Downloaded: {downloaded}, Skipped: {skipped}");
     Ok(())
 }
 
@@ -2459,6 +1743,10 @@ fn cmd_decrypt(
         OutputFormat::Shell => {
             let exports = env_exports(&value)?;
             print!("{exports}");
+            Ok(())
+        }
+        OutputFormat::RuntimeEnv => {
+            serde_json::to_writer(std::io::stdout().lock(), &runtime_env_publication(&value)?)?;
             Ok(())
         }
         OutputFormat::DotEnv => {
@@ -4187,33 +3475,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_register_accepts_secure_private_key_inputs() {
-        let cli = Cli::parse_from([
-            "encjson",
-            "register",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "--tenant",
-            "demo",
-            "--note",
-            "bootstrap",
-            "--private-key-file",
-            "/tmp/private.key",
-            "--allow-insecure-cli-private-key",
-        ]);
-        match cli.command {
-            Some(Commands::Register {
-                private_key_file,
-                allow_insecure_cli_private_key,
-                ..
-            }) => {
-                assert_eq!(private_key_file, Some(PathBuf::from("/tmp/private.key")));
-                assert!(allow_insecure_cli_private_key);
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
     fn parse_global_scope_options() {
         let cli = Cli::parse_from([
             "encjson",
@@ -5708,82 +4969,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err}").contains("requires key 'ca.crt'"));
-    }
-
-    #[test]
-    fn build_register_payload_from_local_key_uses_legacy_private_hex() {
-        let key_dir = unique_path("register-legacy-keys", "");
-        fs::create_dir_all(&key_dir).unwrap();
-        let source_cfg = empty_source_cfg();
-
-        let (private_hex, public_hex) = encjson_core::crypto::generate_pair_consistent_key_pair();
-        save_private_key(&public_hex, &private_hex, Some(&key_dir)).unwrap();
-
-        let payload = build_register_payload_from_local_key(
-            &public_hex,
-            "demo".to_string(),
-            "legacy note".to_string(),
-            vec!["a".to_string(), "b".to_string()],
-            &ResolveCtx {
-                keydir: Some(key_dir.clone()),
-                private_key: None,
-                source_cfg: &source_cfg,
-                legacy_mode: true,
-            },
-        )
-        .unwrap();
-
-        match payload {
-            RegisterPayload::Legacy(payload) => {
-                assert_eq!(payload.public_hex, public_hex);
-                assert_eq!(payload.private_hex, private_hex);
-                assert_eq!(payload.tenant, "demo");
-                assert_eq!(payload.note, "legacy note");
-                assert_eq!(payload.tags, vec!["a", "b"]);
-            }
-            _ => panic!("expected legacy register payload"),
-        }
-
-        let _ = fs::remove_dir_all(key_dir);
-    }
-
-    #[test]
-    fn build_register_payload_from_local_key_uses_v3_bundle() {
-        let key_dir = unique_path("register-v3-keys", "");
-        fs::create_dir_all(&key_dir).unwrap();
-        let source_cfg = empty_source_cfg();
-
-        let bundle = encjson_core::crypto::generate_v3_key_bundle().unwrap();
-        save_v3_key_bundle(&bundle, Some(&key_dir)).unwrap();
-
-        let payload = build_register_payload_from_local_key(
-            &bundle.key_id,
-            "demo".to_string(),
-            "bundle note".to_string(),
-            vec!["x".to_string()],
-            &ResolveCtx {
-                keydir: Some(key_dir.clone()),
-                private_key: None,
-                source_cfg: &source_cfg,
-                legacy_mode: true,
-            },
-        )
-        .unwrap();
-
-        match payload {
-            RegisterPayload::V3(payload) => {
-                assert_eq!(payload.key_id, bundle.key_id);
-                assert_eq!(payload.version, 3);
-                assert_eq!(payload.algorithm, bundle.algorithm);
-                assert_eq!(payload.tenant, "demo");
-                assert_eq!(payload.note, "bundle note");
-                assert_eq!(payload.tags, vec!["x"]);
-                assert_eq!(payload.public_bundle.components.len(), 2);
-                assert_eq!(payload.private_bundle.components.len(), 2);
-            }
-            _ => panic!("expected v3 register payload"),
-        }
-
-        let _ = fs::remove_dir_all(key_dir);
     }
 }

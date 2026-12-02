@@ -22,18 +22,17 @@ class ReleaseTests(unittest.TestCase):
         self.patch = patch.object(release, "ROOT", self.root)
         self.patch.start()
         self.addCleanup(self.patch.stop)
-        members = ["crates/core", "crates/cli", "crates/ctl", "crates/server", "crates/web"]
+        members = ["crates/core", "crates/cli"]
         (self.root / "Cargo.toml").write_text(
             '[workspace]\nresolver = "2"\nmembers = ' + json.dumps(members) +
             '\n[workspace.package]\nversion = "0.9.0"\n')
         (self.root / "VERSION").write_text("0.9.0\n")
-        self.binaries = ["encjson", "encjson-keys-ctl", "encjson-keys-server", "encjson-keys-web"]
         for index, member in enumerate(members):
             folder = self.root / member
             (folder / "src").mkdir(parents=True)
             manifest = f'[package]\nname = "test-{index}"\nversion.workspace = true\nedition = "2024"\n'
             if index:
-                manifest += f'[[bin]]\nname = "{self.binaries[index-1]}"\npath = "src/main.rs"\n'
+                manifest += '[[bin]]\nname = "encjson"\npath = "src/main.rs"\n'
                 (folder / "src/main.rs").write_text("fn main() {}\n")
             else:
                 (folder / "src/lib.rs").write_text("")
@@ -95,13 +94,12 @@ class ReleaseTests(unittest.TestCase):
                 release.bump(version)
         self.assertEqual(release.check(), "0.9.0")
 
-    def test_archives_contain_four_binaries_and_build_metadata(self):
+    def test_archives_contain_only_cli_and_build_metadata(self):
         for target in release.TARGETS:
             folder = self.root / "target" / target / "release"
             folder.mkdir(parents=True)
             suffix = ".exe" if target.endswith("msvc") else ""
-            for binary in self.binaries:
-                (folder / (binary + suffix)).write_bytes(b"test binary")
+            (folder / ("encjson" + suffix)).write_bytes(b"test binary")
             with contextlib.redirect_stdout(io.StringIO()):
                 release.package(target)
             base = f"encjson-0.9.0-{release.TARGETS[target]}"
@@ -115,8 +113,9 @@ class ReleaseTests(unittest.TestCase):
                     names = archive.getnames()
                     metadata = archive.extractfile(base + "/BUILD.json").read()
                     self.assertEqual(archive.getmember(base + "/encjson").mode, 0o755)
-            for binary in self.binaries:
-                self.assertIn(base + "/" + binary + suffix, names)
+            files = {path.removeprefix(base + "/") for path in names if path != base}
+            self.assertEqual(files, {"encjson" + suffix, "README.md", "LICENSE", "BUILD.json", "VERSION"})
+            self.assertEqual(json.loads(metadata)["binaries"], ["encjson"])
             self.assertEqual(json.loads(metadata)["target"], target)
         release.checksums()
         for line in (self.root / "dist/release/SHA256SUMS").read_text().splitlines():

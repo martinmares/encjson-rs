@@ -48,15 +48,6 @@ pub enum Error {
     #[error("HTTP error: {0}")]
     Http(String),
 
-    #[error("Missing access token (run encjson login or set ENCJSON_ACCESS_TOKEN)")]
-    MissingAccessToken,
-
-    #[error("Missing keys server URL (set ENCJSON_KEYS_URL or use --keys-url)")]
-    MissingKeysUrl,
-
-    #[error("Register requires --tenant and --note when public key is provided")]
-    RegisterMissingFields,
-
     #[error("Output file already exists: {0}")]
     FileAlreadyExists(String),
 }

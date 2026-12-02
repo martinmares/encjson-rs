@@ -1,12 +1,19 @@
 # encjson-rs
 
+## Upgrading to 1.0.0
+
+Release archives contain the standalone `encjson` CLI. Version 1.0.0 removes
+the experimental keys server, its web UI and the `encjson-keys-ctl` utility.
+Existing encrypted files can still be decrypted with their matching keys.
+The CLI version and the encrypted file format are versioned independently.
+
 ## Practical CLI examples
 
 `encjson examples` (alias `encjson example`) prints a practical guide with named
 workflows, explanations, input JSON files (`FILE`) and commands (`SHELL`). It covers
 local API 3.0 setup, encryption/decryption, shell and dot-env exports, editing,
 rotation/migration, assets, sidecar transforms, Kubernetes Secrets, key providers,
-login/registration/synchronization and completion. The command only prints the
+local key directories and shell completion. The command only prints the
 guide: it does not load keys, create files or contact services.
 
 ```sh
@@ -30,18 +37,10 @@ It is designed so you can safely commit configuration files into Git, while keep
 
 This repository now uses Cargo workspace layout:
 
-- `crates/encjson-core`: shared modules (crypto, JSON transforms, key store, OIDC session helpers, TUI control helpers)
+- `crates/encjson-core`: shared modules (crypto, JSON transforms, key store and key sources)
 - `crates/encjson-cli`: `encjson` binary
-- `crates/encjson-keys-ctl`: `encjson-keys-ctl` binary
-- `crates/encjson-keys-server`: `encjson-keys-server` binary
-- `crates/encjson-keys-web`: `encjson-keys-web` binary (Tabler + Alpine + SSE)
-
-Goal: keep binaries thin and move reusable logic into shared crate(s) for next split (`encjson-keys-web`, etc.).
 
 ## Build jobs
-
-The root `justfile` builds all four workspace binaries: `encjson`,
-`encjson-keys-ctl`, `encjson-keys-server` and `encjson-keys-web`.
 
 ```sh
 just                 # list available jobs
@@ -70,21 +69,17 @@ All workspace crates inherit one shared version through `version.workspace = tru
 `VERSION` triggers a release when changed on the main/default branch:
 
 ```sh
-just release-version 0.10.0  # update VERSION, the shared Cargo version and Cargo.lock
+just release-version 1.0.0  # update VERSION, the shared Cargo version and Cargo.lock
 just check-version
 ```
 
 Commit these three files together. GitHub and GitLab verify the versions, run
-workspace tests with PostgreSQL, and publish archives containing all four
-binaries with release notes and SHA-256 checksums. See [Releasing](docs/RELEASING.md)
+workspace tests and publish archives containing the encjson CLI with release notes and SHA-256 checksums. See [Releasing](docs/RELEASING.md)
 for platform coverage, GitLab runner setup and manual retries.
 
 ## Design Docs
 
-- Architecture anchor: `docs/ARCHITECTURE.md`
-- Key sources and secure loading model: `docs/KEY_SOURCES.md` (proposed design)
-- Key sources implementation plan: `docs/KEY_SOURCES_RFC.md` (phase checklist + acceptance criteria)
-
+[CLI architecture and key handling](docs/ARCHITECTURE.md)
 
 ## Overview
 
@@ -228,180 +223,6 @@ The resulting binary will be in:
 target/release/encjson
 ```
 
-## Local Postgres (docker-compose)
-
-```bash
-docker compose up -d
-```
-
-Then set `.env` (see `.env.example`) and run the keys server:
-
-```bash
-export DATABASE_URL=postgres://encjson_admin:encjson_admin@localhost:5432/encjson
-cargo run --bin encjson-keys-server
-```
-
-Keys server requires:
-
-```bash
-export ENCRYPTION_SECRET=change-me-to-a-secure-random-secret-at-least-32-chars
-export ENCJSON_KEYS_AUTH=required
-export ENCJSON_KEYS_JWT_ISSUER=https://sso.example.com
-```
-
-`ENCJSON_KEYS_JWT_*` configures the default `simple-idm-jwt` issuer.
-
-Optional Kubernetes/OpenShift projected ServiceAccount JWT issuer:
-
-```bash
-export ENCJSON_KEYS_KUBE_SA_ISSUER=https://kubernetes.default.svc
-export ENCJSON_KEYS_KUBE_SA_AUDIENCE=key-server
-```
-
-This enables the `kube-sa-jwt` issuer. The server validates the token signature,
-issuer, audience and ServiceAccount identity claims, then normalizes the caller
-into the internal principal model.
-
-JWKS discovery order:
-
-1. use `ENCJSON_KEYS_KUBE_SA_JWKS_URL` when set,
-2. otherwise use `ENCJSON_KEYS_KUBE_SA_DISCOVERY_URL` when set,
-3. otherwise use `{ENCJSON_KEYS_KUBE_SA_ISSUER}/.well-known/openid-configuration`.
-
-JWKS are loaded at startup and refreshed once when a token arrives with an
-unknown `kid`. This allows issuer key rotation without restarting the server.
-
-Bearer-token authorization is local to the keys server. Use
-`ENCJSON_KEYS_POLICY_FILE` to map normalized principals to key-server roles and
-tenant access:
-
-```bash
-export ENCJSON_KEYS_POLICY_FILE=/etc/encjson/policy.yaml
-```
-
-Example `policy.yaml`:
-
-```yaml
-bindings:
-  - id: admin-group
-    subjects:
-      issuer: simple-idm-jwt
-      groups:
-        - encjson:role:admin
-    permissions:
-      - resource: keys
-        actions: [admin]
-
-  - id: order-api-read-o2
-    subjects:
-      issuer: kube-sa-jwt
-      kind: workload
-      namespace: zis-test
-      service_account: order-api
-    permissions:
-      - resource: keys
-        actions: [read]
-        tenants: [o2]
-```
-
-Optional trusted proxy header authentication:
-
-```bash
-export ENCJSON_KEYS_TRUSTED_PROXY_HEADERS=true
-```
-
-When enabled and no `Authorization: Bearer ...` header is present, the server
-accepts identity from a protected proxy through:
-
-```http
-X-Auth-Subject: 97173b5f-6277-4aa7-b15e-a6c0b03cf0fd
-X-Auth-User: mares
-X-Auth-Email: mares@example.com
-X-Auth-Groups: encjson:role:scoped,encjson:tenant:o2
-```
-
-The normalized issuer is `proxy`. This mode is safe only when direct public
-access to `encjson-keys-server` is blocked and the edge proxy strips all
-client-supplied `X-Auth-*` headers before setting trusted values.
-
-## Keys Server Runtime Modes
-
-`encjson-keys-server` supports both CLI arguments and environment variables (same names via `clap` `env = ...` mapping).
-
-### Important: Single Port Behavior
-
-The server always listens on one plain HTTP address (`ENCJSON_KEYS_ADDR`).
-Terminate TLS at reverse proxy / ingress.
-
-### HTTP + Bearer JWT
-
-Use when TLS is terminated by reverse proxy / ingress (wildcard cert).
-
-```bash
-export ENCJSON_KEYS_AUTH=required
-export ENCJSON_KEYS_JWT_ISSUER=https://sso.example.com
-# optional:
-# export ENCJSON_KEYS_JWKS_URL=https://sso.example.com/.well-known/jwks.json
-# export ENCJSON_KEYS_JWT_AUDIENCE=encjson-keys
-```
-
-The default bearer-token issuer is named `simple-idm-jwt`.
-
-Optional workload issuer:
-
-```bash
-export ENCJSON_KEYS_KUBE_SA_ISSUER=https://kubernetes.default.svc
-export ENCJSON_KEYS_KUBE_SA_AUDIENCE=key-server
-```
-
-The workload issuer is named `kube-sa-jwt`.
-By default the server loads JWKS URL from
-`{ENCJSON_KEYS_KUBE_SA_ISSUER}/.well-known/openid-configuration`. Set
-`ENCJSON_KEYS_KUBE_SA_DISCOVERY_URL` to override the discovery document URL, or
-`ENCJSON_KEYS_KUBE_SA_JWKS_URL` to bypass discovery entirely.
-JWKS cache is refreshed automatically on unknown `kid`.
-
-To grant workloads access to tenants, configure local policy:
-
-```bash
-export ENCJSON_KEYS_POLICY_FILE=/etc/encjson/policy.yaml
-```
-
-### HTTP + Trusted Proxy Headers
-
-Use when `encjson-keys-server` is reachable only behind a trusted auth proxy.
-
-```bash
-export ENCJSON_KEYS_AUTH=required
-export ENCJSON_KEYS_TRUSTED_PROXY_HEADERS=true
-```
-
-Accepted headers:
-
-- `X-Auth-Subject`
-- `X-Auth-User`
-- `X-Auth-Email`
-- `X-Auth-Groups`
-
-`X-Auth-Groups` is comma-separated. Built-in group conventions are the same as
-for Simple IDM JWTs: `encjson:role:admin`, `encjson:role:scoped` and
-`encjson:tenant:<tenant>`. Local policy can also grant access to `issuer:
-proxy`.
-
-```yaml
-bindings:
-  - id: order-api-read-o2
-    subjects:
-      issuer: kube-sa-jwt
-      kind: workload
-      namespace: zis-test
-      service_account: order-api
-    permissions:
-      - resource: keys
-        actions: [read]
-        tenants: [o2]
-```
-
 ## ENV <-> CLI Matrix
 
 This project now uses a unified model: every supported runtime environment variable has a corresponding CLI option.
@@ -411,8 +232,6 @@ This project now uses a unified model: every supported runtime environment varia
 | ENV | CLI |
 | --- | --- |
 | `ENCJSON_KEYDIR` | `-k, --keydir` |
-| `ENCJSON_KEYS_URL` | `--keys-url` (`register`, `sync`) |
-| `ENCJSON_ACCESS_TOKEN` | `--token` (`register`, `sync`) |
 | `ENCJSON_PRIVATE_KEY` | `--private-key` (global) |
 | `ENCJSON_TENANT` | `--tenant` (global) |
 | `ENCJSON_ENV` | `--env` (global) |
@@ -436,167 +255,13 @@ This project now uses a unified model: every supported runtime environment varia
 | `ENCJSON_CONJUR_PRIVATE_VARIABLE_ID` | `--conjur-private-variable-id` (global) |
 | `ENCJSON_CONJUR_CA_CERT_FILE` | `--conjur-ca-cert-file` (global) |
 
-### `encjson-keys-ctl` CLI
-
-| ENV | CLI |
-| --- | --- |
-| `ENCJSON_KEYS_URL` | `--keys-url` |
-| `ENCJSON_TENANT` | `--tenant` (global) |
-| `ENCJSON_ENV` | `--env` (global) |
-| `ENCJSON_SCOPE_REQUIRED` | `--scope-required` (global) |
-
-### `encjson-keys-server`
-
-| ENV | CLI |
-| --- | --- |
-| `DATABASE_URL` | `--database-url` |
-| `ENCRYPTION_SECRET` | `--encryption-secret` |
-| `ENCJSON_KEYS_ADDR` | `--keys-addr` |
-| `ENCJSON_KEYS_AUTH` | `--keys-auth` |
-| `ENCJSON_KEYS_JWT_ISSUER` | `--keys-jwt-issuer` |
-| `ENCJSON_KEYS_JWKS_URL` | `--keys-jwks-url` |
-| `ENCJSON_KEYS_JWT_AUDIENCE` | `--keys-jwt-audience` |
-| `ENCJSON_KEYS_KUBE_SA_ISSUER` | `--keys-kube-sa-issuer` |
-| `ENCJSON_KEYS_KUBE_SA_JWKS_URL` | `--keys-kube-sa-jwks-url` |
-| `ENCJSON_KEYS_KUBE_SA_DISCOVERY_URL` | `--keys-kube-sa-discovery-url` |
-| `ENCJSON_KEYS_KUBE_SA_AUDIENCE` | `--keys-kube-sa-audience` |
-| `ENCJSON_KEYS_POLICY_FILE` | `--keys-policy-file` |
-| `ENCJSON_KEYS_TRUSTED_PROXY_HEADERS` | `--keys-trusted-proxy-headers` |
-| `ENCJSON_KEYS_RATE_LIMIT_PER_MINUTE` | `--keys-rate-limit-per-minute` |
-| `ENCJSON_KEYS_REQUESTS_RATE_LIMIT_PER_MINUTE` | `--keys-requests-rate-limit-per-minute` |
-| `ENCJSON_KEYS_UI_ENABLED` | `--keys-ui-enabled` |
-| `ENCJSON_KEYS_UI_ISSUER` | `--keys-ui-issuer` |
-| `ENCJSON_KEYS_UI_CLIENT_ID` | `--keys-ui-client-id` |
-| `ENCJSON_KEYS_UI_CLIENT_SECRET` | `--keys-ui-client-secret` |
-| `ENCJSON_KEYS_UI_BASE_URL` | `--keys-ui-base-url` |
-| `ENCJSON_KEYS_UI_COOKIE_SECURE` | `--keys-ui-cookie-secure` |
-| `ENCJSON_KEYS_SERVER_SCOPE_REQUIRED` | `--keys-server-scope-required` |
-| `ENCJSON_TENANT` | `--tenant` |
-| `ENCJSON_ENV` | `--env` |
-| `ENCJSON_KEYS_BOOTSTRAP_FROM_SOURCE` | `--keys-bootstrap-from-source` |
-| `ENCJSON_KEYS_BOOTSTRAP_STATUS` | `--keys-bootstrap-status` |
-| `ENCJSON_KEYS_BOOTSTRAP_NOTE` | `--keys-bootstrap-note` |
-| `ENCJSON_KEY_SOURCE` | `--key-source` (`env|dir|remote-mtls|vault|conjur`) |
-| `ENCJSON_REMOTE_KEYS_URL` | `--remote-keys-url` |
-| `ENCJSON_REMOTE_TLS_CERT_FILE` | `--remote-tls-cert-file` |
-| `ENCJSON_REMOTE_TLS_KEY_FILE` | `--remote-tls-key-file` |
-| `ENCJSON_REMOTE_TLS_CA_FILE` | `--remote-tls-ca-file` |
-| `ENCJSON_VAULT_ADDR` | `--vault-addr` |
-| `ENCJSON_VAULT_PATH` | `--vault-path` |
-| `ENCJSON_VAULT_TOKEN` | `--vault-token` |
-| `ENCJSON_VAULT_PUBLIC_FIELD` | `--vault-public-field` |
-| `ENCJSON_VAULT_PRIVATE_FIELD` | `--vault-private-field` |
-| `ENCJSON_CONJUR_APPLIANCE_URL` | `--conjur-appliance-url` |
-| `ENCJSON_CONJUR_ACCOUNT` | `--conjur-account` |
-| `ENCJSON_CONJUR_AUTHN_LOGIN` | `--conjur-authn-login` |
-| `ENCJSON_CONJUR_AUTHN_API_KEY` | `--conjur-authn-api-key` |
-| `ENCJSON_CONJUR_PUBLIC_VARIABLE_ID` | `--conjur-public-variable-id` |
-| `ENCJSON_CONJUR_PRIVATE_VARIABLE_ID` | `--conjur-private-variable-id` |
-| `ENCJSON_CONJUR_CA_CERT_FILE` | `--conjur-ca-cert-file` |
-
-### `encjson-keys-server` Bootstrap
-
-Startup import (source -> validate -> encrypt -> upsert DB):
-
-```bash
-export ENCJSON_KEYS_BOOTSTRAP_FROM_SOURCE=true
-export ENCJSON_KEY_SOURCE=dir
-export ENCJSON_KEYDIR=/etc/encjson/keys
-export ENCJSON_TENANT=tsm
-export ENCJSON_ENV=test
-```
-
-Behavior:
-- loads one keypair from selected source (`env|dir|remote-mtls|vault|conjur`)
-- validates public/private match
-- encrypts private key with `ENCRYPTION_SECRET`
-- upserts into `keys` table
-- ensures `tenants` row exists
-- sets tags `bootstrap`, `source:<kind>`, `env:<env>`
-
-Admin API variant (same pipeline):
-
-`POST /api/v1/bootstrap/import`
-
-```json
-{
-  "tenant": "tsm",
-  "env": "test",
-  "status": "active",
-  "note": "manual bootstrap"
-}
-```
-
-### `encjson-keys-web`
-
-| ENV | CLI |
-| --- | --- |
-| `ENCJSON_KEYS_WEB_BIND` | `--bind` |
-| `ENCJSON_KEYS_WEB_KEYS_SERVER` | `--keys-server` |
-| `ENCJSON_KEYS_WEB_AUTH_MODE` | `--auth-mode` (`local`/`oidc`) |
-| `ENCJSON_KEYS_WEB_OPEN` | `--open` |
-| `ENCJSON_KEYS_WEB_OIDC_ISSUER` | `--oidc-issuer` |
-| `ENCJSON_KEYS_WEB_OIDC_CLIENT_ID` | `--oidc-client-id` |
-| `ENCJSON_KEYS_WEB_OIDC_CLIENT_SECRET` | `--oidc-client-secret` |
-| `ENCJSON_KEYS_WEB_OIDC_REDIRECT_BASE_URL` | `--oidc-redirect-base-url` |
-| `ENCJSON_KEYS_WEB_OIDC_SCOPES` | `--oidc-scopes` |
-| `ENCJSON_KEYS_WEB_OIDC_ADMIN_ROLE` | `--oidc-admin-role` |
-| `ENCJSON_KEYS_WEB_OIDC_SCOPED_ROLE` | `--oidc-scoped-role` |
-| `ENCJSON_KEYS_WEB_OIDC_COOKIE_SECURE` | `--oidc-cookie-secure` |
-
-Key source unification (`env`/`dir`/`remote-mtls`/`vault`/`conjur`/`cli`) is documented in `docs/KEY_SOURCES.md`.
-
-Local admin mode (loopback only, no OIDC):
-
-```bash
-cargo run -p encjson-keys-web -- --bind 127.0.0.1:8189 --auth-mode local --open
-```
-
-OIDC mode:
-
-```bash
-cargo run -p encjson-keys-web -- \
-  --bind 0.0.0.0:8189 \
-  --auth-mode oidc \
-  --keys-server https://encjson-keys-server.internal \
-  --oidc-issuer https://sso.example.com \
-  --oidc-client-id encjson-keys-web \
-  --oidc-client-secret '***' \
-  --oidc-redirect-base-url https://encjson-keys-web.example.com
-```
-
-Web UI (optional):
-
-```bash
-export ENCJSON_KEYS_UI_ENABLED=true
-export ENCJSON_KEYS_UI_ISSUER=https://sso.example.com
-export ENCJSON_KEYS_UI_CLIENT_ID=encjson-keys-ui
-export ENCJSON_KEYS_UI_CLIENT_SECRET=...
-export ENCJSON_KEYS_UI_BASE_URL=https://keys.example.com
-export ENCJSON_KEYS_UI_COOKIE_SECURE=true
-```
-
-Optional rate limit for private key access:
-
-```bash
-export ENCJSON_KEYS_RATE_LIMIT_PER_MINUTE=60
-```
-
-Optional rate limit for key registration requests:
-
-```bash
-export ENCJSON_KEYS_REQUESTS_RATE_LIMIT_PER_MINUTE=30
-```
-
-(You can copy or symlink it somewhere in `$PATH`, e.g. `/usr/local/bin/encjson`.)
-
 ## Command-line usage
 
 ### Version
 
 ```bash
 encjson -v
-# encjson 0.6.0 (rust)
+# encjson 1.0.0 (rust)
 ```
 
 ### Help / `--help`
@@ -623,48 +288,6 @@ Examples:
 encjson decrypt -f env.secured.json -k /etc/encjson
 encjson env -f env.secured.json -k /etc/encjson
 ```
-
-### Register: secure private key input
-
-For explicit key registration to keys server, prefer secure private key input.
-
-`KEY_REF` means:
-
-- legacy `api=2.0`: `<public_hex>`
-- `api=3.0`: `<key_id>`
-
-```bash
-encjson register <KEY_REF> \
-  --tenant app \
-  --note "bootstrap" \
-  --private-key-file /secure/path/private.key \
-  --keys-url http://127.0.0.1:8080 \
-  --token "$ENCJSON_ACCESS_TOKEN"
-```
-
-Alternative secure options:
-
-- `--private-key-fd <N>`
-- `--private-key-stdin`
-
-Raw private key argument is insecure and requires explicit opt-in:
-
-- `--private-key <HEX> --allow-insecure-cli-private-key`
-
-### Vault login (OIDC)
-
-```bash
-encjson login --url https://sso.cloud-app.cz
-encjson status
-encjson logout
-```
-
-Sessions file:
-
-- macOS: `~/Library/Application Support/encjson/sessions.json`
-- Linux: `~/.config/encjson/sessions.json`
-- Windows: `%APPDATA%\\encjson\\sessions.json`
-- perms `0600` (Unix)
 
 ### 1. Generate key pair (`init`)
 
@@ -832,6 +455,26 @@ To override the key directory:
 
 ```bash
 encjson decrypt -f env.secured.json -w -k /etc/encjson
+```
+
+#### Publish runtime variables from GitLab CI
+
+`encjson decrypt -f env.secured.json -o runtime-env` produces the SRC request body
+from the complete top-level `environment` or `env` object. Numbers and booleans
+become strings. References to other values in the same object are expanded.
+References to variables available only in the CI runner stay literal.
+
+In a Bash job with a GitLab ID token for audience `simple-runtime-catalog`,
+pipe the result directly to the configured HTTPS publication endpoint. Use a
+fixed endpoint from the protected CI configuration. Keep shell tracing off.
+
+```bash
+set -eo pipefail
+encjson decrypt -f env.secured.json -o runtime-env |
+  curl --silent --show-error --fail --request PUT \
+    --header "Authorization: Bearer ${SRC_ID_TOKEN}" \
+    --header 'Content-Type: application/json' --data-binary @- \
+    'https://catalog.example.org/api/v1/ci/tenants/example/environments/test/runtime.env'
 ```
 
 #### Optional sidecar schema for post-decrypt transforms
@@ -1149,7 +792,6 @@ Up/Down select | Shift+Up/Down move | e edit | / filter | a add | r rename | d d
 The tool finds the private key in this order:
 
 1. If `ENCJSON_PRIVATE_KEY` is set and non-empty, it is used directly as a 64-hex string.
-2. If `ENCJSON_KEYS_URL` is set **and** `ENCJSON_ACCESS_TOKEN` is present, it fetches the key remotely.
 3. Otherwise it looks up a file named `<filename>` in:
    - the `-k/--keydir` CLI argument (if provided), or
    - `$ENCJSON_KEYDIR` (if set), or
@@ -1243,21 +885,14 @@ cargo zigbuild --release --bin encjson --target x86_64-unknown-linux-musl
 cargo zigbuild --release --bin encjson --target aarch64-unknown-linux-musl
 ```
 
-The same approach also works for other binaries in this workspace, for example:
-
-```bash
-cargo zigbuild --release --bin encjson-keys-server --target x86_64-unknown-linux-musl
-```
-
 ## Shell completion
 
-`encjson` and `encjson-keys-ctl` can generate shell completion scripts.
+`encjson` can generate shell completion scripts.
 
 Examples:
 
 ```bash
 encjson completion zsh > ~/.zsh/completions/_encjson
-encjson-keys-ctl completion zsh > ~/.zsh/completions/_encjson-keys-ctl
 ```
 
 Then make sure the directory is on `fpath` in `~/.zshrc`, for example:

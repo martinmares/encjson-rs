@@ -2,20 +2,15 @@
 members = [
     "crates/encjson-core",
     "crates/encjson-cli",
-    "crates/encjson-keys-ctl",
-    "crates/encjson-keys-server",
-    "crates/encjson-keys-web",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.9.1"
+version = "1.0.0"
 license = "MIT"
 
 [workspace.dependencies]
 dirs = "7.0"
-anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -29,10 +24,8 @@ lazy_static = "1"
 thiserror = "2"
 sha2 = "0.11"
 hkdf = "0.13"
-aes-gcm = "0.11"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ml-kem = "0.3.2"
-urlencoding = "2.1"
 chacha20poly1305 = { version = "0.11.0" }
 chacha20 = { version = "0.10.2", features = ["xchacha", "legacy"] }
 poly1305 = "0.9.1"
@@ -44,22 +37,8 @@ unicode-width = "0.2"
 time = { version = "0.3", features = ["formatting", "local-offset"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tui-input = "0.15"
-tokio = { version = "1", features = ["full"] }
-axum = "0.8"
 reqwest = { version = "0.13", features = ["json", "form", "blocking"] }
-openidconnect = "4.0"
-sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "macros", "migrate"] }
-dotenvy = "0.15"
-jsonwebtoken = "11"
 serde_yaml_ng = "0.10"
-tokio-rustls = "0.26"
-rustls = "0.23"
-rustls-pemfile = "2"
-hyper = "1"
-hyper-util = { version = "0.1", features = ["server", "http1", "http2", "tokio"] }
-x509-parser = "0.18"
-tower-service = "0.3"
 encjson-core = { path = "crates/encjson-core" }
 
 [profile.release]

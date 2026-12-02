@@ -30,14 +30,6 @@ cache:
 
 check:
   stage: verify
-  services:
-    - name: postgres:16-alpine
-      alias: postgres
-  variables:
-    POSTGRES_DB: encjson_test
-    POSTGRES_USER: encjson_test
-    POSTGRES_PASSWORD: encjson_test
-    DATABASE_URL: postgres://encjson_test:encjson_test@postgres:5432/encjson_test
   script:
     - python3 scripts/release.py check
     - python3 -m unittest discover -s scripts -p 'test_*.py'

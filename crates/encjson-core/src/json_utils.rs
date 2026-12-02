@@ -80,6 +80,38 @@ fn escape_env_value(value: &str) -> String {
     out
 }
 
+fn environment_object(root: &Value) -> Result<&serde_json::Map<String, Value>, CryptoError> {
+    let obj = root
+        .as_object()
+        .ok_or_else(|| CryptoError::Invalid("root JSON must be an object".into()))?;
+    obj.get("environment")
+        .or_else(|| obj.get("env"))
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            CryptoError::Invalid("JSON must contain `environment` or `env` object".into())
+        })
+}
+
+/// Render the SRC publication body without importing variables from the CI runner.
+pub fn runtime_env_publication(root: &Value) -> Result<Value, CryptoError> {
+    let env = environment_object(root)?;
+    let mut variables = serde_json::Map::new();
+    let mut cache = HashMap::new();
+    let mut stack = Vec::new();
+    for key in env.keys() {
+        let resolved = resolve_env_key(key, env, &mut cache, &mut stack, &|_| None)?;
+        variables.insert(
+            key.clone(),
+            Value::String(
+                resolved
+                    .value
+                    .ok_or_else(|| CryptoError::Invalid("missing environment value".into()))?,
+            ),
+        );
+    }
+    Ok(serde_json::json!({ "variables": variables }))
+}
+
 /// Export environment variables as shell `export` lines.
 /// Looks for `environment` or `env` at the top level.
 pub fn env_exports(root: &Value) -> Result<String, CryptoError> {
@@ -96,17 +128,7 @@ fn dotenv_exports_with_lookup<F>(root: &Value, env_lookup: F) -> Result<String, 
 where
     F: Fn(&str) -> Option<String>,
 {
-    let obj = root
-        .as_object()
-        .ok_or_else(|| CryptoError::Invalid("root JSON must be an object".to_string()))?;
-
-    let env_obj = obj
-        .get("environment")
-        .or_else(|| obj.get("env"))
-        .and_then(|v| v.as_object())
-        .ok_or_else(|| {
-            CryptoError::Invalid("JSON must contain `environment` or `env` object".to_string())
-        })?;
+    let env_obj = environment_object(root)?;
 
     let mut out = String::new();
     let mut cache = HashMap::new();
@@ -148,17 +170,7 @@ fn env_exports_internal_with_lookup<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
-    let obj = root
-        .as_object()
-        .ok_or_else(|| CryptoError::Invalid("root JSON must be an object".to_string()))?;
-
-    let env_obj = obj
-        .get("environment")
-        .or_else(|| obj.get("env"))
-        .and_then(|v| v.as_object())
-        .ok_or_else(|| {
-            CryptoError::Invalid("JSON must contain `environment` or `env` object".to_string())
-        })?;
+    let env_obj = environment_object(root)?;
 
     let mut out = String::new();
     let mut cache = HashMap::new();
@@ -227,7 +239,6 @@ fn render_env_string(
                     key = current_key,
                     placeholder = key,
                     source = resolved.source.as_str(),
-                    value = resolved.value.as_deref(),
                     "encjson: expand"
                 );
                 i = end + 1;

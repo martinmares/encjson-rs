@@ -280,36 +280,13 @@ encjson decrypt -f legacy.secured.json --key-source env"#,
         ],
     },
     Section {
-        title: "Login, registration and synchronization",
-        description: "These examples contact a keys service; replace URLs, scopes, key references and credentials with your own.",
-        examples: &[
-            example(
-                "Log in and manage saved sessions",
-                "login performs browser-based OIDC with a local callback (default port 8181). Session name and OIDC client are independent of the keys API URL. status reports the active session; sessions use changes it.",
-                "encjson login --url https://login.example.com --client cli-tools --server demo --port 8181\nencjson status\nencjson sessions list\nencjson sessions use demo\nencjson logout --server demo",
-            ),
-            example(
-                "Submit one local key for approval",
-                "Set KEY_REF to a local v3 key_id or legacy public key from init/list. --tenant and --note are required for explicit registration. Uses ENCJSON_ACCESS_TOKEN or the active login session. Registration submits a pending request; it does not approve it.",
-                r#"export ENCJSON_KEYS_URL='https://keys.example.com'
-export KEY_REF='replace-with-local-key-reference'
-encjson register "$KEY_REF" --tenant demo --note 'Development environment' --tag dev"#,
-            ),
-            example(
-                "Download approved key material",
-                "Uses the same keys URL and access-token/session inputs. Choose a document, one key or all visible keys; existing local key files are skipped. The local directory is ENCJSON_KEYDIR or -k.",
-                r#"export ENCJSON_KEYS_URL='https://keys.example.com'
-export KEY_REF='replace-with-approved-key-reference'
-encjson sync -f env.secured.json
-encjson sync --key "$KEY_REF"
-encjson sync"#,
-            ),
-            example(
-                "Preview local directory synchronization",
-                "sync-dir is filesystem-only. It copies missing key filenames and skips existing ones; --dry-run writes nothing.",
-                "encjson sync-dir --src-dir ./keys --dst-dir ./keys-copy --dry-run\nencjson sync-dir --src-dir ./keys --dst-dir ./keys-copy",
-            ),
-        ],
+        title: "Local key directories",
+        description: "Copy missing files between local key directories.",
+        examples: &[example(
+            "Preview local directory synchronization",
+            "sync-dir is filesystem-only. It copies missing key filenames and skips existing ones; --dry-run writes nothing.",
+            "encjson sync-dir --src-dir ./keys --dst-dir ./keys-copy --dry-run\nencjson sync-dir --src-dir ./keys --dst-dir ./keys-copy",
+        )],
     },
     Section {
         title: "Completion, diagnostics and this guide",

@@ -61,7 +61,7 @@ jobs:
         run: cargo build --locked --release --workspace --target "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
-      - name: Package all four binaries
+      - name: Package the encjson CLI
         run: python scripts/release.py package "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
