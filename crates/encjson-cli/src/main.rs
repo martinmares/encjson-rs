@@ -1,3 +1,4 @@
+mod catalog_api;
 mod examples;
 mod tui_edit;
 
@@ -23,6 +24,7 @@ use encjson_core::json_utils::{
     TransformMode, dotenv_exports, env_exports, runtime_env_publication, transform_json,
     transform_json_v3,
 };
+use encjson_core::key_import::{self, PreparedKeyFile};
 use encjson_core::key_sources::{
     ConjurConfig, KeySourceKind, KeySourceOptions, RemoteMtlsConfig, VaultConfig,
     derive_public_hex_from_private, load_from_source, require_policy_context,
@@ -292,6 +294,27 @@ fn validate_scope_args(args: &ResolveArgs) -> Result<()> {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Versioned JSON-over-stdin interface for Runtime Catalog.
+    #[command(hide = true)]
+    CatalogApi {
+        #[arg(value_enum)]
+        operation: catalog_api::Operation,
+    },
+
+    /// Install a private key in the local Encjson key directory.
+    ImportKey {
+        #[arg(long, default_value = "stdin", value_parser = ["stdin", "catalog"])]
+        from: String,
+        #[arg(long, requires = "code")]
+        catalog_url: Option<String>,
+        #[arg(long, requires = "catalog_url")]
+        code: Option<String>,
+        #[arg(long)]
+        key_id: Option<String>,
+        #[arg(short = 'k', long)]
+        keydir: Option<PathBuf>,
+    },
+
     /// Show practical commands, input files and common workflows (does not execute them)
     #[command(alias = "example")]
     Examples {
@@ -900,6 +923,98 @@ fn current_bin_name(default_name: &str) -> String {
 
 fn run(command: Commands, debug: bool) -> Result<()> {
     match command {
+        Commands::CatalogApi { operation } => catalog_api::run(operation),
+        Commands::ImportKey {
+            from,
+            catalog_url,
+            code,
+            key_id,
+            keydir,
+        } => {
+            let limit = key_import::MAX_KEY_BYTES;
+            let path = if from == "catalog" {
+                use serde::Deserialize;
+                #[derive(Deserialize)]
+                struct Download {
+                    id: String,
+                    material: String,
+                }
+                let invalid = || Error::Http("Invalid or expired Encjson import command".into());
+                let url = reqwest::Url::parse(catalog_url.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+                if url.scheme() != "https"
+                    || url.host_str().is_none()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(invalid());
+                }
+                let code = code
+                    .filter(|s| key_import::valid_id(s))
+                    .ok_or_else(invalid)?;
+                let destination = PreparedKeyFile::new(keydir.as_deref()).map_err(|error| {
+                    Error::KeyImport(format!(
+                        "Cannot prepare the local key directory: {error}. Fix the directory and retry the same import command."
+                    ))
+                })?;
+                let response = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(15))
+                    .build()
+                    .map_err(|_| invalid())?
+                    .post(url)
+                    .json(&serde_json::json!({"code":code}))
+                    .send()
+                    .map_err(|_| invalid())?;
+                if !response.status().is_success() {
+                    return Err(invalid());
+                }
+
+                let invalid_response = || {
+                    Error::Http(
+                        "Invalid key response. Copy a new import command from Runtime Catalog."
+                            .into(),
+                    )
+                };
+                let mut payload = Vec::new();
+                response
+                    .take((limit * 2 + 1) as u64)
+                    .read_to_end(&mut payload)
+                    .map_err(|_| invalid_response())?;
+                if payload.len() > limit * 2 {
+                    return Err(invalid_response());
+                }
+                let key: Download =
+                    serde_json::from_slice(&payload).map_err(|_| invalid_response())?;
+                if key_id.as_ref().is_some_and(|id| id != &key.id) {
+                    return Err(invalid_response());
+                }
+                destination.install(&key.material, &key.id).map_err(|error| {
+                    Error::KeyImport(format!(
+                        "Cannot install the downloaded Encjson key: {error}. Fix the issue and copy a new import command from Runtime Catalog."
+                    ))
+                })?
+            } else {
+                if catalog_url.is_some() || code.is_some() {
+                    return Err(Error::Http(
+                        "Use --from catalog with a catalog URL and code".into(),
+                    ));
+                }
+                let mut input = String::new();
+                io::stdin()
+                    .lock()
+                    .take((limit + 1) as u64)
+                    .read_to_string(&mut input)?;
+                if input.len() > limit {
+                    return Err(Error::Http("Encjson key file too large".into()));
+                }
+                key_import::install(&input, key_id.as_deref(), keydir.as_deref())?
+            };
+            println!("{}", path.display());
+            Ok(())
+        }
         Commands::Examples { color } => {
             let stdout = io::stdout();
             let use_color = examples::use_color(color, &stdout);
@@ -3084,6 +3199,27 @@ mod tests {
             "encjson-{prefix}-{}-{nanos}{suffix}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn catalog_import_checks_key_directory_before_contacting_catalog() {
+        let blocked = unique_path("blocked-import-directory", ".txt");
+        fs::write(&blocked, "not a directory").unwrap();
+        let result = run(
+            Commands::ImportKey {
+                from: "catalog".into(),
+                catalog_url: Some("https://127.0.0.1:1/import-key".into()),
+                code: Some("a".repeat(64)),
+                key_id: None,
+                keydir: Some(blocked.clone()),
+            },
+            false,
+        );
+        fs::remove_file(blocked).unwrap();
+        let Err(Error::KeyImport(message)) = result else {
+            panic!("expected a local key directory error, got {result:?}");
+        };
+        assert!(message.contains("retry the same import command"));
     }
 
     #[test]

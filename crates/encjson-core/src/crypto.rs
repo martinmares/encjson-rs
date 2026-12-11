@@ -302,8 +302,6 @@ fn api1_chacha(key: &[u8; KEY_LEN], nonce: &[u8]) -> Result<ChaCha20Legacy, Cryp
     let nonce16 = chacha20::cipher::Array::<u8, U16>::try_from(&nonce[..16])
         .map_err(|_| CryptoError::Invalid("invalid API 1.0 nonce head length".into()))?;
     let subkey = hchacha::<R20>(&key, &nonce16);
-    let subkey = ChaChaKey::try_from(subkey.as_ref())
-        .map_err(|_| CryptoError::Invalid("invalid API 1.0 subkey length".into()))?;
     let nonce = LegacyNonce::try_from(&nonce[16..])
         .map_err(|_| CryptoError::Invalid("invalid API 1.0 nonce tail length".into()))?;
     Ok(ChaCha20Legacy::new(&subkey, &nonce))

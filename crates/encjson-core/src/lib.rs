@@ -5,3 +5,5 @@ pub mod key_store;
 
 pub mod key_sources;
 pub mod recipient;
+
+pub mod key_import;

@@ -22,3 +22,5 @@ crossterm = { workspace = true }
 ratatui = { workspace = true }
 unicode-width = { workspace = true }
 time = { workspace = true }
+
+reqwest = { workspace = true }

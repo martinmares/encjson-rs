@@ -48,6 +48,9 @@ pub enum Error {
     #[error("HTTP error: {0}")]
     Http(String),
 
+    #[error("{0}")]
+    KeyImport(String),
+
     #[error("Output file already exists: {0}")]
     FileAlreadyExists(String),
 }

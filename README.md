@@ -29,6 +29,27 @@ plain text, and `NO_COLOR` or `TERM=dumb` disables automatic colors. Use
 for the complete flag reference. Each workflow lists its assumptions; they are
 alternative examples rather than one script to execute from top to bottom.
 
+## Import a private key
+
+Run `encjson import-key` to install a key in `ENCJSON_KEYDIR` or the default
+local key directory. Use `--keydir` to select another directory.
+
+```sh
+encjson import-key --from stdin < key.json
+encjson import-key --from stdin --key-id "$PUBLIC_KEY_ID" < legacy.key
+```
+
+Encjson v3 bundles carry their own recipient ID. For an older raw hex key,
+`PUBLIC_KEY_ID` is the original key filename or the `_public_key` value from
+the encrypted document.
+
+From Runtime Catalog, select **Copy import command** for the key and run the
+copied `encjson import-key --from catalog` command within two minutes. The command
+uses a one-time code to download the key over HTTPS. If the local key directory
+cannot be opened, fix the directory and retry the same command before it expires.
+If the key has already been downloaded and installation fails, copy a new
+command. An existing key with the same ID and different contents is preserved.
+
 A small command-line tool for storing secrets in JSON files using public/private key encryption and modern authenticated encryption built on pure Rust crypto crates.
 
 It is designed so you can safely commit configuration files into Git, while keeping only the actual secrets encrypted, and still easily decrypt them at application startup.
